@@ -212,7 +212,7 @@ def explain(output):
     """The most useful line of a failed step."""
     failed = re.search(r"The following tests FAILED:\n((?:[ \t]+\d+ - .*\n?)+)", output)
     if failed:
-        reasons = re.findall(r"(?:FAILED (?:\S*/)?|FAIL: )(.+)$", output, re.M)[:3]
+        reasons = list(dict.fromkeys(re.findall(r"(?:FAILED (?:\S*/)?|FAIL: )(.+)$", output, re.M)))[:3]
         return "; ".join(["failed: " + ", ".join(re.findall(r"\d+ - (\S+)", failed[1])), *reasons])
     error = re.search(r"^(?:\S*/)?([\w.+-]+:\d+(?::\d+)?: (?:fatal )?error: .*)$", output, re.M)
     if error:
@@ -223,7 +223,7 @@ def explain(output):
 
 def tests_in(output):
     """(tests that passed, tests that did not run) as ctest reports them."""
-    total = re.findall(r"tests passed, \d+ tests failed out of (\d+)", output)
+    total = re.findall(r"tests passed(?:, \d+ tests failed)? out of (\d+)", output)
     skipped = re.search(r"The following tests did not run:\n((?:[ \t]+\d+ - .*\n?)+)", output)
     return sum(map(int, total)), re.findall(r"\d+ - (\S+)", skipped[1]) if skipped else []
 

@@ -10,6 +10,8 @@ import threading
 import unittest
 from pathlib import Path
 
+import ci
+
 HERE = Path(__file__).resolve().parent
 TOKEN = "test-token-SECRET123"
 REPO = "owner/project"
@@ -183,6 +185,10 @@ class CiTest(unittest.TestCase):
         self.plan()
         self.assertNotIn("walk", self.build())
         self.assertEqual(self.github.statuses[-1][3], "3 tests passed; walk 16ms")
+
+    def test_summary_of_newer_ctest(self):
+        self.assertEqual(ci.tests_in("100% tests passed out of 9\n"), (9, []))
+        self.assertEqual(ci.tests_in("100% tests passed, 0 tests failed out of 3\n"), (3, []))
 
     def test_project_code_sees_no_secret(self):
         self.plan()
