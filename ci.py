@@ -212,7 +212,8 @@ def explain(output):
     """The most useful line of a failed step."""
     failed = re.search(r"The following tests FAILED:\n((?:[ \t]+\d+ - .*\n?)+)", output)
     if failed:
-        return "failed: " + ", ".join(re.findall(r"\d+ - (\S+)", failed[1]))
+        reasons = re.findall(r"(?:FAILED (?:\S*/)?|FAIL: )(.+)$", output, re.M)[:3]
+        return "; ".join(["failed: " + ", ".join(re.findall(r"\d+ - (\S+)", failed[1])), *reasons])
     error = re.search(r"^(?:\S*/)?([\w.+-]+:\d+(?::\d+)?: (?:fatal )?error: .*)$", output, re.M)
     if error:
         return error[1]
