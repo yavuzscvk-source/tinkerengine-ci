@@ -31,7 +31,8 @@ import yaml
 
 RECIPES = {"ci": ".github/workflows/ci.yml", "mac": "Tools/ci-mac.yml"}
 RECIPE = RECIPES[os.environ.get("RECIPE") or "ci"]
-MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest", "macos-15"}  # free for public repositories
+MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest",
+            "macos-15", "macos-15-intel", "macos-26"}  # free for public repositories
 SKIPPED_ACTIONS = {"actions/checkout", "actions/cache", "actions/cache/restore", "actions/cache/save"}
 BRANCHES = {"main", "develop"}
 STATUS_PREFIX = "tinkerengine-ci: "
