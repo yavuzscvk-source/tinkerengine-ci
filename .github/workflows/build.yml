@@ -1,0 +1,74 @@
+name: Build
+run-name: Build ${{ inputs.target }}
+
+# Started by hand only, by people who can write to this repository. Never add
+# pull_request here: this repository is public.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Pull request number, or develop
+        required: true
+        default: develop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.target }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPO: yavuzscvk-source/TinkerEngine
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      build: ${{ steps.plan.outputs.build }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
+      - id: plan
+        run: /usr/bin/python3 ci.py plan
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TARGET: ${{ inputs.target }}
+
+  build:
+    needs: plan
+    name: ${{ matrix.job.name }}
+    runs-on: ${{ matrix.job.machine }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      HEAD: ${{ needs.plan.outputs.head }}
+      BUILD: ${{ needs.plan.outputs.build }}
+      JOB: ${{ toJSON(matrix.job) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
+      - name: Get the source
+        run: /usr/bin/python3 ci.py source
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+      # No token here: this step runs the project's code.
+      - name: Run the project's CI steps
+        run: /usr/bin/python3 ci.py run
+      - name: Report to the commit
+        if: always()
+        run: /usr/bin/python3 ci.py report
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          RESULT: ${{ job.status }}
