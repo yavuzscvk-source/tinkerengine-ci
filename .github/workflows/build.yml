@@ -31,7 +31,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
@@ -55,7 +55,7 @@ jobs:
       BUILD: ${{ needs.plan.outputs.build }}
       JOB: ${{ toJSON(matrix.job) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
