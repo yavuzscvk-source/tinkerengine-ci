@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Pull request number, or develop
+        description: Pull request number, several in merge order (7+9), or develop
         required: true
         default: develop
 
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       head: ${{ steps.plan.outputs.head }}
-      base: ${{ steps.plan.outputs.base }}
+      commits: ${{ steps.plan.outputs.commits }}
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@v5
@@ -52,7 +52,7 @@ jobs:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
       HEAD: ${{ needs.plan.outputs.head }}
-      BASE: ${{ needs.plan.outputs.base }}
+      COMMITS: ${{ needs.plan.outputs.commits }}
       JOB: ${{ toJSON(matrix.job) }}
     steps:
       - uses: actions/checkout@v5

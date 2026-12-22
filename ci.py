@@ -138,24 +138,27 @@ def jobs_of(recipe):
 # --- plan and source --------------------------------------------------------
 
 def find_commits(github, target):
-    """(commit that gets the result, commit to merge it with or None)."""
+    """The commit of a branch, or the base branch of the first pull request
+    followed by the pull requests to merge into it. The last gets the result."""
     if target in BRANCHES:
-        return github.call(f"branches/{target}")["commit"]["sha"], None
-    if not re.fullmatch(r"[1-9][0-9]{0,6}", target):
-        raise Problem("bad target", "give a pull request number, develop or main")
-    pull = github.call(f"pulls/{target}")
-    if (pull["head"]["repo"] or {}).get("full_name") != github.repo:
-        raise Problem("pull request from a fork", "pull requests from forks are not built")
-    if pull["state"] != "open":
-        raise Problem("pull request is closed", "the pull request is not open")
-    base = urllib.parse.quote(pull["base"]["ref"])
-    return pull["head"]["sha"], github.call(f"branches/{base}")["commit"]["sha"]
+        return [github.call(f"branches/{target}")["commit"]["sha"]]
+    if not re.fullmatch(r"[1-9][0-9]{0,6}(\+[1-9][0-9]{0,6}){0,19}", target):
+        raise Problem("bad target", "give a pull request number, several like 7+9, develop or main")
+    pulls = [github.call(f"pulls/{number}") for number in target.split("+")]
+    for pull in pulls:
+        if (pull["head"]["repo"] or {}).get("full_name") != github.repo:
+            raise Problem("pull request from a fork", "pull requests from forks are not built")
+        if pull["state"] != "open":
+            raise Problem("pull request is closed", "the pull request is not open")
+    base = urllib.parse.quote(pulls[0]["base"]["ref"])
+    return [github.call(f"branches/{base}")["commit"]["sha"], *(pull["head"]["sha"] for pull in pulls)]
 
 
 def plan(github, token, target):
-    head, base = find_commits(github, target)
+    commits = find_commits(github, target)
+    head = commits[-1]
     try:
-        source(token, github.repo, head, base)
+        source(token, github.repo, commits)
         with open(os.path.join("src", RECIPE)) as f:
             jobs = jobs_of(f.read())
     except Problem as e:
@@ -167,15 +170,15 @@ def plan(github, token, target):
     for job in jobs:
         github.status(head, STATUS_PREFIX + job["name"], "pending", "Queued")
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-        f.write(f"head={head}\nbase={base or ''}\njobs={json.dumps(jobs)}\n")
-    print(f"{len(jobs)} jobs for {target}, commit {head[:7]}" + (f" merged with {base[:7]}" if base else ""))
+        f.write(f"head={head}\ncommits={' '.join(commits)}\njobs={json.dumps(jobs)}\n")
+    print(f"{len(jobs)} jobs for {target}: " + " + ".join(sha[:7] for sha in commits))
 
 
-def source(token, repo, head, base, directory="src"):
-    """Fetches the commit and merges it with the base branch, as GitHub's own CI
-    does. GitHub's merge is not used: it can be older than the base branch."""
-    commits = [head] + ([base] if base else [])
-    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in commits):
+def source(token, repo, commits, directory="src"):
+    """Fetches the commits and merges them in this order, as merging the pull
+    requests would. GitHub's own test merge is not used: it can be older than
+    the base branch."""
+    if not commits or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in commits):
         raise Problem("bad commit")
     server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
     login = base64.b64encode(f"x-access-token:{token}".encode()).decode()
@@ -193,10 +196,10 @@ def source(token, repo, head, base, directory="src"):
     os.makedirs(directory)
     git("init", "-q")
     git("fetch", "-q", "--no-tags", f"{server}/{repo}", *commits)
-    git("checkout", "-q", "--detach", base or head)
-    if base:
-        git("-c", "user.name=ci", "-c", "user.email=ci@localhost", "merge", "-q", "--no-ff", "-m", "merge", head,
-            problem="Conflicts with the base branch")
+    git("checkout", "-q", "--detach", commits[0])
+    for sha in commits[1:]:
+        git("-c", "user.name=ci", "-c", "user.email=ci@localhost", "merge", "-q", "--no-ff", "-m", "merge", sha,
+            problem=f"Conflicts with the base branch ({sha[:7]})")
     print("source fetched")
 
 
@@ -243,7 +246,7 @@ def run(job, logs, directory="src"):
     recipe = yaml.safe_load(text)
     steps, matrix = recipe["jobs"][job["job"]]["steps"], job["matrix"]
     os.makedirs(logs)
-    ours = {"TOKEN", "JOB", "HEAD", "BASE", "RESULT", "SOURCE_REPO", "RUN_URL"}
+    ours = {"TOKEN", "JOB", "HEAD", "COMMITS", "RESULT", "SOURCE_REPO", "RUN_URL"}
     env = {**{k: v for k, v in os.environ.items()
               if k not in ours and not k.startswith(("GITHUB_", "ACTIONS_", "INPUT_", "RUNNER_"))},
            "CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": directory}
@@ -303,7 +306,7 @@ def main(command):
     if command == "plan":
         plan(GitHub(env["SOURCE_REPO"], token), token, env["TARGET"].strip())
     elif command == "source":
-        source(token, env["SOURCE_REPO"], env["HEAD"], env["BASE"])
+        source(token, env["SOURCE_REPO"], env["COMMITS"].split())
     elif command == "run":
         if token:
             raise Problem("the project's code must not get the token")

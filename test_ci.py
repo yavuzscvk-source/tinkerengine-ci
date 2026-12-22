@@ -96,6 +96,7 @@ class CiTest(unittest.TestCase):
         self.develop = self.commit(RECIPE, "touch shot.png", PASSED)
         self.pull = {"state": "open", "head": {"repo": {"full_name": REPO}},
                      "base": {"ref": "develop"}}
+        self.pulls = {"pulls/7": self.pull}
         self.github = FakeGitHub(self.api)
         self.addCleanup(self.github.server_close)
         self.addCleanup(self.github.shutdown)
@@ -127,8 +128,8 @@ class CiTest(unittest.TestCase):
     def api(self, path):
         if path == "branches/develop":
             return {"commit": {"sha": self.develop}}
-        if path == "pulls/7":
-            return self.pull
+        if path in self.pulls:
+            return self.pulls[path]
         return None
 
     def ci(self, command, ok=True, **env):
@@ -154,7 +155,7 @@ class CiTest(unittest.TestCase):
         return said
 
     def build(self, ok=True, number=0):
-        shas = {"HEAD": self.out["head"], "BASE": self.out["base"]}
+        shas = {"HEAD": self.out["head"], "COMMITS": self.out["commits"]}
         job = json.dumps(json.loads(self.out["jobs"])[number])
         self.new_machine()
         self.ci("source", TOKEN=TOKEN, **shas)
@@ -182,13 +183,14 @@ class CiTest(unittest.TestCase):
         self.build()
         for path in ("src/env.txt", "src/.git/config"):
             text = (self.dir / path).read_text()
-            for secret in (TOKEN, "actions-secret", "basic", "HEAD=", "BASE=", "JOB="):
+            for secret in (TOKEN, "actions-secret", "basic", "HEAD=", "COMMITS=", "JOB="):
                 self.assertNotIn(secret, text)
 
     def test_the_merge_is_built_and_the_head_gets_the_result(self):
         self.pull_request(build="touch shot.png; touch merged")
         self.plan("7")
-        self.assertEqual((self.out["head"], self.out["base"]), (self.pull["head"]["sha"], self.develop))
+        self.assertEqual((self.out["head"], self.out["commits"]),
+                         (self.pull["head"]["sha"], f"{self.develop} {self.pull['head']['sha']}"))
         self.build()
         self.assertTrue((self.dir / "src/merged").exists())
         self.assertTrue((self.dir / "src/new-in-develop").exists())
@@ -245,21 +247,38 @@ class CiTest(unittest.TestCase):
         self.pull_request()
         for change, message in (({"head": {"repo": {"full_name": "stranger/project"}, "sha": "0" * 40}}, "forks"),
                                 ({"head": {"repo": None, "sha": "0" * 40}}, "forks"), ({"state": "closed"}, "not open")):
-            before = dict(self.pull)
-            self.pull.update(change)
+            self.pulls["pulls/7"] = {**self.pull, **change}
             self.assertIn(message, self.plan("7", ok=False))
-            self.pull = before
         self.assertEqual(self.github.statuses, [])
 
     def test_conflicts(self):
         self.pull_request(build="echo one")
         self.develop = self.commit(build="echo two")
         self.assertIn("Conflicts with the base branch", self.plan("7", ok=False))
-        self.assertEqual(self.github.statuses,
-                         [(self.pull["head"]["sha"], "tinkerengine-ci: plan", "error", "Conflicts with the base branch")])
+        head = self.pull["head"]["sha"]
+        self.assertEqual(self.github.statuses, [
+            (head, "tinkerengine-ci: plan", "error", f"Conflicts with the base branch ({head[:7]})")])
+
+    def test_several_pull_requests_in_order(self):
+        self.pull_request(build="touch shot.png; touch merged")
+        # The second one starts from the first, and its base is not develop.
+        self.git("checkout", "-q", "feature")
+        self.git("checkout", "-q", "-b", "stacked")
+        (self.repo / "from-stacked").write_text("")
+        self.pulls["pulls/9"] = {**self.pull, "head": {**self.pull["head"], "sha": self.commit()}, "base": {"ref": "feature"}}
+        self.git("checkout", "-q", "develop")
+        self.plan("7+9")
+        first, second = (self.pulls[p]["head"]["sha"] for p in ("pulls/7", "pulls/9"))
+        self.assertEqual(self.out["commits"], f"{self.develop} {first} {second}")
+        self.build()
+        for name in ("merged", "new-in-develop", "from-stacked"):
+            self.assertTrue((self.dir / "src" / name).exists())
+        self.assertEqual({s[0] for s in self.github.statuses}, {second})
+        self.pulls["pulls/9"]["head"]["repo"] = None
+        self.assertIn("forks", self.plan("7+9", ok=False))
 
     def test_bad_input(self):
-        for target in ("", "0", "feature", "7; id", "../7", "$(id)"):
+        for target in ("", "0", "feature", "7; id", "../7", "$(id)", "7+", "+7", "7+develop"):
             self.assertIn("pull request number", self.plan(target, ok=False))
         self.assertIn("404", self.plan("8", ok=False))
         self.assertIn("SOURCE_TOKEN is missing", self.plan(ok=False, TOKEN=""))
