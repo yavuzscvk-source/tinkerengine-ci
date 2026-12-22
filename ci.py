@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import yaml
@@ -144,20 +145,24 @@ def find_commit(github, target):
         return sha, sha
     if not re.fullmatch(r"[1-9][0-9]{0,6}", target):
         raise Problem("bad target", "give a pull request number, develop or main")
-    for _ in range(10):
+    for _ in range(15):
         pull = github.call(f"pulls/{target}")
         if (pull["head"]["repo"] or {}).get("full_name") != github.repo:
             raise Problem("pull request from a fork", "pull requests from forks are not built")
         if pull["state"] != "open":
             raise Problem("pull request is closed", "the pull request is not open")
-        if pull["mergeable"] is not None:
-            break
+        head, merge = pull["head"]["sha"], pull["merge_commit_sha"]
+        if pull["mergeable"] is False:
+            github.status(head, STATUS_PREFIX + "merge", "failure", "Conflicts with the base branch")
+            raise Problem("conflicts", "the pull request conflicts with its base branch")
+        if pull["mergeable"] and merge:
+            # GitHub makes the merge in the background. After a change of the
+            # base branch it can still be the old one.
+            base = github.call("branches/" + urllib.parse.quote(pull["base"]["ref"]))["commit"]["sha"]
+            if [p["sha"] for p in github.call(f"git/commits/{merge}")["parents"]] == [base, head]:
+                return head, merge
         time.sleep(WAIT)
-    head = pull["head"]["sha"]
-    if not pull["mergeable"] or not pull["merge_commit_sha"]:
-        github.status(head, STATUS_PREFIX + "merge", "failure", "Conflicts with the base branch")
-        raise Problem("conflicts", "the pull request conflicts with its base branch")
-    return head, pull["merge_commit_sha"]
+    raise Problem("no merge", "GitHub has not merged the latest commits yet, start again")
 
 
 def plan(github, target):

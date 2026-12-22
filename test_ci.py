@@ -93,7 +93,8 @@ class CiTest(unittest.TestCase):
         self.git("init", "-q", "-b", "develop")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
         self.develop = self.commit(RECIPE, "touch shot.png", PASSED)
-        self.pull = {"state": "open", "mergeable": True, "head": {"repo": {"full_name": REPO}}}
+        self.pull = {"state": "open", "mergeable": True, "head": {"repo": {"full_name": REPO}},
+                     "base": {"ref": "develop"}}
         self.github = FakeGitHub(self.api)
         self.addCleanup(self.github.server_close)
         self.addCleanup(self.github.shutdown)
@@ -119,7 +120,7 @@ class CiTest(unittest.TestCase):
         self.git("checkout", "-q", "-b", "feature")
         self.pull["head"]["sha"] = self.commit(**files)
         self.git("checkout", "-q", "develop")
-        self.commit()
+        self.develop = self.commit()
         self.git("merge", "-q", "--no-ff", "-m", "merge", "feature")
         self.pull["merge_commit_sha"] = self.git("rev-parse", "HEAD")
 
@@ -128,6 +129,8 @@ class CiTest(unittest.TestCase):
             return {"commit": {"sha": self.develop}}
         if path == "pulls/7":
             return self.pull
+        if path.startswith("git/commits/"):
+            return {"parents": [{"sha": p} for p in self.git("log", "-1", "--format=%P", path.split("/")[-1]).split()]}
         if path.startswith("contents/.github/workflows/ci.yml?ref="):
             return self.git("show", path.split("=")[1] + ":.github/workflows/ci.yml")
         return None
@@ -188,6 +191,15 @@ class CiTest(unittest.TestCase):
         self.assertTrue((self.dir / "src/merged").exists())
         self.assertEqual(self.github.statuses[-1][:3],
                          (self.pull["head"]["sha"], "tinkerengine-ci: Linux (gcc)", "success"))
+
+    def test_an_old_merge_is_not_built(self):
+        self.pull_request()
+        merged_with, self.develop = self.develop, "1" * 40
+        self.assertIn("not merged the latest commits", self.plan("7", ok=False))
+        self.assertEqual(self.github.statuses, [])
+        self.develop = merged_with
+        self.pull["mergeable"] = None
+        self.assertIn("not merged the latest commits", self.plan("7", ok=False))
 
     def failing(self, description, **files):
         self.develop = self.commit(**files)
