@@ -1,5 +1,5 @@
 name: Build
-run-name: Build ${{ inputs.target }}
+run-name: Build ${{ inputs.target }}${{ inputs.recipe == 'mac' && ' (Mac)' || '' }}
 
 # Started by hand only, by people who can write to this repository. Never add
 # pull_request here: this repository is public.
@@ -10,15 +10,21 @@ on:
         description: Pull request number, several in merge order (7+9), or develop
         required: true
         default: develop
+      recipe:
+        description: Which tests
+        type: choice
+        options: [ci, mac]
+        default: ci
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ inputs.target }}
+  group: build-${{ inputs.target }}-${{ inputs.recipe }}
   cancel-in-progress: true
 
 env:
+  RECIPE: ${{ inputs.recipe }}
   SOURCE_REPO: yavuzscvk-source/TinkerEngine
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -58,17 +64,26 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
+      - name: Python with PyYAML
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            python3 -m venv "$RUNNER_TEMP/python"
+            "$RUNNER_TEMP/python/bin/pip" install --quiet pyyaml==6.0.3
+            echo "PYTHON=$RUNNER_TEMP/python/bin/python3" >> "$GITHUB_ENV"
+          else
+            /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y -q python3-yaml
+            echo "PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
+          fi
       - name: Get the source
-        run: /usr/bin/python3 ci.py source
+        run: $PYTHON ci.py source
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
       # No token here: this step runs the project's code.
       - name: Run the project's CI steps
-        run: /usr/bin/python3 ci.py run
+        run: $PYTHON ci.py run
       - name: Report to the commit
         if: always()
-        run: /usr/bin/python3 ci.py report
+        run: $PYTHON ci.py report
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
           RESULT: ${{ job.status }}

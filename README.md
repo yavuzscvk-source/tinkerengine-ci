@@ -5,7 +5,8 @@ repository has only the program that does it. The project's code is not here and
 does not appear in the logs.
 
 **Use:** Actions, Build, Run workflow, then a pull request number or `develop`.
-`7+9` tests what the base branch will be after merging 7 and then 9.
+The recipe `mac` runs the project's `Tools/ci-mac.yml` on a Mac instead: Metal
+and Safari. `7+9` tests what the base branch will be after merging 7 and then 9.
 The result appears next to the commit in the private repository.
 
 ## How it works

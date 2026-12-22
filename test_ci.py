@@ -178,6 +178,12 @@ class CiTest(unittest.TestCase):
             (self.develop, "tinkerengine-ci: Linux (clang)", "success", "3 tests passed")])
         self.assertIn("private-output clang top more", (self.dir / "logs/3.txt").read_text())
 
+    def test_measurements_go_to_the_status_only(self):
+        self.develop = self.commit(test="echo '3: REPORT: walk 16ms'; " + PASSED)
+        self.plan()
+        self.assertNotIn("walk", self.build())
+        self.assertEqual(self.github.statuses[-1][3], "3 tests passed; walk 16ms")
+
     def test_project_code_sees_no_secret(self):
         self.plan()
         self.build()

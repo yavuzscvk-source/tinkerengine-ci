@@ -6,7 +6,8 @@ goes to files that are never uploaded, and this log shows only which step
 passed or failed. Details go to the commit status in the private repository.
 
 What is run is not written down here: the jobs and commands come from the
-project's own .github/workflows/ci.yml. Anything in it that this program does
+project's own .github/workflows/ci.yml, or Tools/ci-mac.yml for the tests on
+a Mac. Anything in it that this program does
 not understand is an error, never skipped.
 
   ci.py plan     finds the commit and its jobs, marks them as pending
@@ -28,8 +29,9 @@ import urllib.request
 
 import yaml
 
-RECIPE = ".github/workflows/ci.yml"
-MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest"}  # free for public repositories
+RECIPES = {"ci": ".github/workflows/ci.yml", "mac": "Tools/ci-mac.yml"}
+RECIPE = RECIPES[os.environ.get("RECIPE") or "ci"]
+MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest", "macos-15"}  # free for public repositories
 SKIPPED_ACTIONS = {"actions/checkout", "actions/cache", "actions/cache/restore", "actions/cache/save"}
 BRANCHES = {"main", "develop"}
 STATUS_PREFIX = "tinkerengine-ci: "
@@ -246,13 +248,13 @@ def run(job, logs, directory="src"):
     recipe = yaml.safe_load(text)
     steps, matrix = recipe["jobs"][job["job"]]["steps"], job["matrix"]
     os.makedirs(logs)
-    ours = {"TOKEN", "JOB", "HEAD", "COMMITS", "RESULT", "SOURCE_REPO", "RUN_URL"}
+    ours = {"RECIPE", "TOKEN", "JOB", "HEAD", "COMMITS", "RESULT", "SOURCE_REPO", "RUN_URL"}
     env = {**{k: v for k, v in os.environ.items()
               if k not in ours and not k.startswith(("GITHUB_", "ACTIONS_", "INPUT_", "RUNNER_"))},
            "CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": directory}
     for level in (recipe, recipe["jobs"][job["job"]]):
         env.update({k: substitute(v, matrix) for k, v in (level.get("env") or {}).items()})
-    passed = 0
+    passed, reports = 0, []
     for number, step in enumerate(steps, 1):
         name = substitute(step.get("name") or f"step {number}", matrix)
         if "uses" in step:
@@ -283,6 +285,8 @@ def run(job, logs, directory="src"):
         with open(log, errors="replace") as f:
             output = f.read()
         count, skipped = tests_in(output)
+        # Measurements for the commit status, e.g. from ctest --verbose.
+        reports += re.findall(r"^(?:\d+: )?REPORT: (.+)$", output, re.M)
         print(f"{'FAIL' if code or skipped else 'ok  '} {name} ({time.monotonic() - began:.0f} s)", flush=True)
         if code:
             raise Problem(f"{name}: {explain(output)}" if output.strip() else f"{name}: exit code {code}")
@@ -294,7 +298,7 @@ def run(job, logs, directory="src"):
         passed += count
     if not passed:
         raise Problem("no tests were run")
-    return f"{passed} tests passed"
+    return "; ".join([f"{passed} tests passed", *reports])
 
 
 # --- Command line -----------------------------------------------------------
@@ -320,7 +324,7 @@ def main(command):
             # A file, because GitHub shows outputs and variables in the log.
             with open(result, "w") as f:
                 f.write(text)
-        print(text)
+        print(text.split(";")[0])  # measurements stay private
     elif command == "report":
         state = {"success": "success", "failure": "failure"}.get(env["RESULT"], "error")
         text = "Cancelled or timed out" if state == "error" else "Failed before the first step"
