@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       head: ${{ steps.plan.outputs.head }}
-      build: ${{ steps.plan.outputs.build }}
+      base: ${{ steps.plan.outputs.base }}
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@v5
@@ -52,7 +52,7 @@ jobs:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
       HEAD: ${{ needs.plan.outputs.head }}
-      BUILD: ${{ needs.plan.outputs.build }}
+      BASE: ${{ needs.plan.outputs.base }}
       JOB: ${{ toJSON(matrix.job) }}
     steps:
       - uses: actions/checkout@v5

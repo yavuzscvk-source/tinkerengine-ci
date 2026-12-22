@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         value = self.server.api(path)
         if value is None:
             return self.answer(404, b"{}")
-        return self.answer(200, value.encode() if isinstance(value, str) else json.dumps(value).encode())
+        return self.answer(200, json.dumps(value).encode())
 
     def do_GET(self):
         self.handle_any()
@@ -93,7 +94,7 @@ class CiTest(unittest.TestCase):
         self.git("init", "-q", "-b", "develop")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
         self.develop = self.commit(RECIPE, "touch shot.png", PASSED)
-        self.pull = {"state": "open", "mergeable": True, "head": {"repo": {"full_name": REPO}},
+        self.pull = {"state": "open", "head": {"repo": {"full_name": REPO}},
                      "base": {"ref": "develop"}}
         self.github = FakeGitHub(self.api)
         self.addCleanup(self.github.server_close)
@@ -120,19 +121,14 @@ class CiTest(unittest.TestCase):
         self.git("checkout", "-q", "-b", "feature")
         self.pull["head"]["sha"] = self.commit(**files)
         self.git("checkout", "-q", "develop")
+        (self.repo / "new-in-develop").write_text("")
         self.develop = self.commit()
-        self.git("merge", "-q", "--no-ff", "-m", "merge", "feature")
-        self.pull["merge_commit_sha"] = self.git("rev-parse", "HEAD")
 
     def api(self, path):
         if path == "branches/develop":
             return {"commit": {"sha": self.develop}}
         if path == "pulls/7":
             return self.pull
-        if path.startswith("git/commits/"):
-            return {"parents": [{"sha": p} for p in self.git("log", "-1", "--format=%P", path.split("/")[-1]).split()]}
-        if path.startswith("contents/.github/workflows/ci.yml?ref="):
-            return self.git("show", path.split("=")[1] + ":.github/workflows/ci.yml")
         return None
 
     def ci(self, command, ok=True, **env):
@@ -146,15 +142,21 @@ class CiTest(unittest.TestCase):
         self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
         return done.stdout
 
+    def new_machine(self):
+        for name in ("src", "logs"):
+            shutil.rmtree(self.dir / name, ignore_errors=True)
+
     def plan(self, target="develop", ok=True, **env):
+        self.new_machine()
         said = self.ci("plan", ok, **{"TOKEN": TOKEN, "TARGET": target, **env})
         if ok:
             self.out = dict(line.split("=", 1) for line in (self.dir / "output").read_text().splitlines())
         return said
 
     def build(self, ok=True, number=0):
-        shas = {"HEAD": self.out["head"], "BUILD": self.out["build"]}
+        shas = {"HEAD": self.out["head"], "BASE": self.out["base"]}
         job = json.dumps(json.loads(self.out["jobs"])[number])
+        self.new_machine()
         self.ci("source", TOKEN=TOKEN, **shas)
         said = self.ci("run", ok, JOB=job, **shas)
         self.ci("report", TOKEN=TOKEN, JOB=job, RESULT="success" if ok else "failure", **shas)
@@ -180,26 +182,18 @@ class CiTest(unittest.TestCase):
         self.build()
         for path in ("src/env.txt", "src/.git/config"):
             text = (self.dir / path).read_text()
-            for secret in (TOKEN, "actions-secret", "basic", "HEAD=", "JOB="):
+            for secret in (TOKEN, "actions-secret", "basic", "HEAD=", "BASE=", "JOB="):
                 self.assertNotIn(secret, text)
 
     def test_the_merge_is_built_and_the_head_gets_the_result(self):
         self.pull_request(build="touch shot.png; touch merged")
         self.plan("7")
-        self.assertEqual((self.out["head"], self.out["build"]), (self.pull["head"]["sha"], self.pull["merge_commit_sha"]))
+        self.assertEqual((self.out["head"], self.out["base"]), (self.pull["head"]["sha"], self.develop))
         self.build()
         self.assertTrue((self.dir / "src/merged").exists())
+        self.assertTrue((self.dir / "src/new-in-develop").exists())
         self.assertEqual(self.github.statuses[-1][:3],
                          (self.pull["head"]["sha"], "tinkerengine-ci: Linux (gcc)", "success"))
-
-    def test_an_old_merge_is_not_built(self):
-        self.pull_request()
-        merged_with, self.develop = self.develop, "1" * 40
-        self.assertIn("not merged the latest commits", self.plan("7", ok=False))
-        self.assertEqual(self.github.statuses, [])
-        self.develop = merged_with
-        self.pull["mergeable"] = None
-        self.assertIn("not merged the latest commits", self.plan("7", ok=False))
 
     def failing(self, description, **files):
         self.develop = self.commit(**files)
@@ -246,7 +240,6 @@ class CiTest(unittest.TestCase):
             self.plan()
             self.build(ok=False)
             self.assertEqual(self.github.statuses[-1][2:], ("failure", message))
-            subprocess.run(["rm", "-rf", self.dir / "src", self.dir / "logs"], check=True)
 
     def test_pull_requests_that_are_not_built(self):
         self.pull_request()
@@ -257,15 +250,13 @@ class CiTest(unittest.TestCase):
             self.assertIn(message, self.plan("7", ok=False))
             self.pull = before
         self.assertEqual(self.github.statuses, [])
-        self.pull["mergeable"] = False
-        self.assertIn("conflicts", self.plan("7", ok=False))
-        self.assertEqual(self.github.statuses[-1][2:], ("failure", "Conflicts with the base branch"))
 
-    def test_pull_request_changed_meanwhile(self):
-        self.pull_request(build="touch shot.png; touch merged")
-        self.plan("7")
-        said = self.ci("source", False, TOKEN=TOKEN, HEAD=self.develop, BUILD=self.out["build"])
-        self.assertIn("changed meanwhile", said)
+    def test_conflicts(self):
+        self.pull_request(build="echo one")
+        self.develop = self.commit(build="echo two")
+        self.assertIn("Conflicts with the base branch", self.plan("7", ok=False))
+        self.assertEqual(self.github.statuses,
+                         [(self.pull["head"]["sha"], "tinkerengine-ci: plan", "error", "Conflicts with the base branch")])
 
     def test_bad_input(self):
         for target in ("", "0", "feature", "7; id", "../7", "$(id)"):

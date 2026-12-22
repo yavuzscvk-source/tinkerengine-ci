@@ -10,10 +10,11 @@ project's own .github/workflows/ci.yml. Anything in it that this program does
 not understand is an error, never skipped.
 
   ci.py plan     finds the commit and its jobs, marks them as pending
-  ci.py source   fetches the commit
+  ci.py source   fetches the commit, a pull request merged with its base branch
   ci.py run      runs the steps of one job (gets no token)
   ci.py report   writes the result of the job to the commit
 """
+import base64
 import itertools
 import json
 import os
@@ -62,16 +63,15 @@ class GitHub:
         self._api = (api or os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
         self._opener = urllib.request.build_opener(NoRedirect)
 
-    def call(self, path, body=None, raw=False):
+    def call(self, path, body=None):
         request = urllib.request.Request(
             f"{self._api}/repos/{self.repo}/{path}", None if body is None else json.dumps(body).encode(),
             {"Authorization": f"Bearer {self._token}", "User-Agent": "tinkerengine-ci",
-             "Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json"})
+             "Accept": "application/vnd.github+json"})
         for attempt in itertools.count(1):
             try:
                 with self._opener.open(request, timeout=30) as answer:
-                    data = answer.read()
-                return data.decode() if raw else json.loads(data)
+                    return json.load(answer)
             except urllib.error.HTTPError as e:
                 hint = {401: "token invalid or expired", 403: "token lacks a permission",
                         404: "not found, or the token may not see it"}.get(e.code, "")
@@ -137,75 +137,66 @@ def jobs_of(recipe):
 
 # --- plan and source --------------------------------------------------------
 
-def find_commit(github, target):
-    """(commit that gets the result, commit to build). For a pull request the
-    second is its merge with the base branch, as in GitHub's own CI."""
+def find_commits(github, target):
+    """(commit that gets the result, commit to merge it with or None)."""
     if target in BRANCHES:
-        sha = github.call(f"branches/{target}")["commit"]["sha"]
-        return sha, sha
+        return github.call(f"branches/{target}")["commit"]["sha"], None
     if not re.fullmatch(r"[1-9][0-9]{0,6}", target):
         raise Problem("bad target", "give a pull request number, develop or main")
-    for _ in range(15):
-        pull = github.call(f"pulls/{target}")
-        if (pull["head"]["repo"] or {}).get("full_name") != github.repo:
-            raise Problem("pull request from a fork", "pull requests from forks are not built")
-        if pull["state"] != "open":
-            raise Problem("pull request is closed", "the pull request is not open")
-        head, merge = pull["head"]["sha"], pull["merge_commit_sha"]
-        if pull["mergeable"] is False:
-            github.status(head, STATUS_PREFIX + "merge", "failure", "Conflicts with the base branch")
-            raise Problem("conflicts", "the pull request conflicts with its base branch")
-        if pull["mergeable"] and merge:
-            # GitHub makes the merge in the background. After a change of the
-            # base branch it can still be the old one.
-            base = github.call("branches/" + urllib.parse.quote(pull["base"]["ref"]))["commit"]["sha"]
-            if [p["sha"] for p in github.call(f"git/commits/{merge}")["parents"]] == [base, head]:
-                return head, merge
-        time.sleep(WAIT)
-    raise Problem("no merge", "GitHub has not merged the latest commits yet, start again")
+    pull = github.call(f"pulls/{target}")
+    if (pull["head"]["repo"] or {}).get("full_name") != github.repo:
+        raise Problem("pull request from a fork", "pull requests from forks are not built")
+    if pull["state"] != "open":
+        raise Problem("pull request is closed", "the pull request is not open")
+    base = urllib.parse.quote(pull["base"]["ref"])
+    return pull["head"]["sha"], github.call(f"branches/{base}")["commit"]["sha"]
 
 
-def plan(github, target):
-    head, build = find_commit(github, target)
+def plan(github, token, target):
+    head, base = find_commits(github, target)
     try:
-        jobs = jobs_of(github.call(f"contents/{RECIPE}?ref={build}", raw=True))
+        source(token, github.repo, head, base)
+        with open(os.path.join("src", RECIPE)) as f:
+            jobs = jobs_of(f.read())
     except Problem as e:
         github.status(head, STATUS_PREFIX + "plan", "error", str(e))
         raise
-    except (yaml.YAMLError, KeyError, TypeError, AttributeError):
+    except (yaml.YAMLError, OSError, KeyError, TypeError, AttributeError):
         github.status(head, STATUS_PREFIX + "plan", "error", "ci.yml cannot be read")
         raise Problem("ci.yml cannot be read") from None
     for job in jobs:
         github.status(head, STATUS_PREFIX + job["name"], "pending", "Queued")
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-        f.write(f"head={head}\nbuild={build}\njobs={json.dumps(jobs)}\n")
-    print(f"{len(jobs)} jobs for {target}, commit {head[:7]}")
+        f.write(f"head={head}\nbase={base or ''}\njobs={json.dumps(jobs)}\n")
+    print(f"{len(jobs)} jobs for {target}, commit {head[:7]}" + (f" merged with {base[:7]}" if base else ""))
 
 
-def source(token, repo, head, build, directory="src"):
-    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (head, build)):
+def source(token, repo, head, base, directory="src"):
+    """Fetches the commit and merges it with the base branch, as GitHub's own CI
+    does. GitHub's merge is not used: it can be older than the base branch."""
+    commits = [head] + ([base] if base else [])
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in commits):
         raise Problem("bad commit")
-    import base64
     server = (os.environ.get("GITHUB_SERVER_URL") or "https://github.com").rstrip("/")
     login = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     # In the environment of these commands only: not in a file, not in a command line.
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1",
            "GIT_CONFIG_KEY_0": f"http.{server}/.extraheader", "GIT_CONFIG_VALUE_0": f"Authorization: basic {login}"}
-    env.pop("TOKEN", None)
 
-    def git(*args):
-        done = subprocess.run(["git", "-C", directory, *args], env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, check=False)
+    def git(*args, problem=""):
+        done = subprocess.run(["git", "-C", directory, *args], env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, check=False)
         if done.returncode:
-            raise Problem(f"git {args[0]} failed", f"git {args[0]} failed")
-        return done.stdout.strip()
+            problem = problem or f"git {args[0]} failed"
+            raise Problem(problem, problem)
 
     os.makedirs(directory)
     git("init", "-q")
-    git("fetch", "-q", "--depth=2", f"{server}/{repo}", build)
-    git("checkout", "-q", "--detach", build)
-    if head != build and git("rev-parse", "HEAD^2") != head:
-        raise Problem("the pull request changed meanwhile", "the pull request changed meanwhile, start again")
+    git("fetch", "-q", "--no-tags", f"{server}/{repo}", *commits)
+    git("checkout", "-q", "--detach", base or head)
+    if base:
+        git("-c", "user.name=ci", "-c", "user.email=ci@localhost", "merge", "-q", "--no-ff", "-m", "merge", head,
+            problem="Conflicts with the base branch")
     print("source fetched")
 
 
@@ -252,7 +243,7 @@ def run(job, logs, directory="src"):
     recipe = yaml.safe_load(text)
     steps, matrix = recipe["jobs"][job["job"]]["steps"], job["matrix"]
     os.makedirs(logs)
-    ours = {"TOKEN", "JOB", "HEAD", "BUILD", "RESULT", "SOURCE_REPO", "RUN_URL"}
+    ours = {"TOKEN", "JOB", "HEAD", "BASE", "RESULT", "SOURCE_REPO", "RUN_URL"}
     env = {**{k: v for k, v in os.environ.items()
               if k not in ours and not k.startswith(("GITHUB_", "ACTIONS_", "INPUT_", "RUNNER_"))},
            "CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": directory}
@@ -310,9 +301,9 @@ def main(command):
     token = env.pop("TOKEN", "")
     result = os.path.join(env["RUNNER_TEMP"], "result.txt")
     if command == "plan":
-        plan(GitHub(env["SOURCE_REPO"], token), env["TARGET"].strip())
+        plan(GitHub(env["SOURCE_REPO"], token), token, env["TARGET"].strip())
     elif command == "source":
-        source(token, env["SOURCE_REPO"], env["HEAD"], env["BUILD"])
+        source(token, env["SOURCE_REPO"], env["HEAD"], env["BASE"])
     elif command == "run":
         if token:
             raise Problem("the project's code must not get the token")
