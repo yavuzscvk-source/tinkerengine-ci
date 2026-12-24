@@ -218,6 +218,18 @@ class CiTest(unittest.TestCase):
     def test_failing_test(self):
         self.failing("Test: failed: SecretTests", test=FAILED)
 
+    def test_long_reason_is_continued(self):
+        many = "".join(f"echo '  FAILED x.cpp:{n}: CHECK(something quite long, number {n})'; " for n in range(6))
+        self.develop = self.commit(test=many + FAILED)
+        self.plan()
+        self.build(ok=False)
+        name = "tinkerengine-ci: Linux (gcc)"
+        said = [s for s in self.github.statuses if s[1].startswith(name) and s[2] == "failure"]
+        self.assertEqual([s[1] for s in said], [name + ", continued 1", name + ", continued 2", name])
+        whole = said[2][3][:-1] + said[0][3] + said[1][3]
+        for n in range(6):
+            self.assertIn(f"number {n})", whole)
+
     def test_test_that_did_not_run(self):
         self.failing("Test: did not run: VulkanTests", test=SKIPPED)
 

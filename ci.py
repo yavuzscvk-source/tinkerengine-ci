@@ -212,7 +212,7 @@ def explain(output):
     """The most useful line of a failed step."""
     failed = re.search(r"The following tests FAILED:\n((?:[ \t]+\d+ - .*\n?)+)", output)
     if failed:
-        reasons = list(dict.fromkeys(re.findall(r"(?:FAILED (?:\S*/)?|FAIL: )(.+)$", output, re.M)))[:3]
+        reasons = list(dict.fromkeys(re.findall(r"(?:FAILED (?:\S*/)?|FAIL: )(.+)$", output, re.M)))[:8]
         return "; ".join(["failed: " + ", ".join(re.findall(r"\d+ - (\S+)", failed[1])), *reasons])
     error = re.search(r"^(?:\S*/)?([\w.+-]+:\d+(?::\d+)?: (?:fatal )?error: .*)$", output, re.M)
     if error:
@@ -333,8 +333,13 @@ def main(command):
         if state != "error" and os.path.exists(result):
             with open(result) as f:
                 text = f.read()
-        GitHub(env["SOURCE_REPO"], token).status(
-            env["HEAD"], STATUS_PREFIX + json.loads(env["JOB"])["name"], state, text)
+        github, name = GitHub(env["SOURCE_REPO"], token), STATUS_PREFIX + json.loads(env["JOB"])["name"]
+        # GitHub cuts a status off at 140 characters; the rest of a failure goes into more of them.
+        whole = one_line(text, 4 * 139)
+        for part in range(1, 4 if state == "failure" else 1):
+            if rest := whole[139 * part:139 * (part + 1)]:
+                github.status(env["HEAD"], f"{name}, continued {part}", state, rest)
+        github.status(env["HEAD"], name, state, text)
         print("reported")
     else:
         raise Problem("usage", "usage: ci.py plan|source|run|report")
