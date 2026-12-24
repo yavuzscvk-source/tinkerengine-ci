@@ -32,7 +32,7 @@ import yaml
 RECIPES = {"ci": ".github/workflows/ci.yml", "mac": "Tools/ci-mac.yml"}
 RECIPE = RECIPES[os.environ.get("RECIPE") or "ci"]
 MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest",
-            "macos-15", "macos-15-intel", "macos-26", "macos-26-intel"}  # free for public repositories
+            "macos-15", "macos-15-intel", "macos-26", "macos-26-intel", "xcode-27"}  # free for public repositories
 SKIPPED_ACTIONS = {"actions/checkout", "actions/cache", "actions/cache/restore", "actions/cache/save"}
 BRANCHES = {"main", "develop"}
 STATUS_PREFIX = "tinkerengine-ci: "
@@ -115,7 +115,10 @@ def check_keys(where, mapping, known):
 
 
 def jobs_of(recipe):
-    """Every job of the file with its matrix written out: [{"job", "name", "matrix", "machine"}]."""
+    """Every job of the file with its matrix written out: [{"job", "name", "matrix", "machine", "race"}].
+
+    If a matrix gives several jobs the same name, they are one test that waits
+    for different machines: a race, which the first to get a machine wins."""
     recipe = yaml.safe_load(recipe)
     check_keys("file", recipe, {"name", True, "on", "concurrency", "permissions", "env", "jobs"})
     found = []
@@ -133,7 +136,10 @@ def jobs_of(recipe):
                 raise Problem(f"ci.yml: {key}: machine not allowed: {machine}")
             found.append({"job": key, "name": substitute(job.get("name", key), matrix), "matrix": matrix,
                           "machine": machine})
-    if not found or len(found) > 20 or len({j["name"] for j in found}) != len(found):
+    for j in found:
+        j["race"] = sum(other["name"] == j["name"] for other in found) > 1
+    if (not found or len(found) > 20 or len({(j["name"], j["machine"]) for j in found}) != len(found)
+            or len({j["name"] for j in found}) != len({(j["name"], j["job"]) for j in found})):
         raise Problem("ci.yml: no jobs, too many, or two with the same name")
     return found
 
@@ -170,8 +176,8 @@ def plan(github, token, target):
     except (yaml.YAMLError, OSError, KeyError, TypeError, AttributeError):
         github.status(head, STATUS_PREFIX + "plan", "error", "ci.yml cannot be read")
         raise Problem("ci.yml cannot be read") from None
-    for job in jobs:
-        github.status(head, STATUS_PREFIX + job["name"], "pending", "Queued")
+    for name in dict.fromkeys(job["name"] for job in jobs):
+        github.status(head, STATUS_PREFIX + name, "pending", "Queued")
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         f.write(f"head={head}\ncommits={' '.join(commits)}\njobs={json.dumps(jobs)}\n")
     print(f"{len(jobs)} jobs for {target}: " + " + ".join(sha[:7] for sha in commits))
@@ -204,6 +210,21 @@ def source(token, repo, commits, directory="src"):
         git("-c", "user.name=ci", "-c", "user.email=ci@localhost", "merge", "-q", "--no-ff", "-m", "merge", sha,
             problem=f"Conflicts with the base branch ({sha[:7]})")
     print("source fetched")
+
+
+def wins(github, sha, job, run):
+    """Whether this machine is the first of its race. Each writes a status, and
+    GitHub numbers them, so also two at the same time agree on who was first."""
+    context, mine = f"{STATUS_PREFIX}{job['name']}, machine", f"{job['machine']}, run {run}"
+    github.status(sha, context, "success", mine)
+    time.sleep(WAIT)
+    for page in itertools.count(1):
+        claims = github.call(f"commits/{sha}/statuses?per_page=100&page={page}")
+        for claim in claims:  # newest first
+            if claim["context"] == context and claim["description"].endswith(f", run {run}"):
+                first = claim["description"]
+        if len(claims) < 100:
+            return first == mine
 
 
 # --- run --------------------------------------------------------------------
@@ -250,7 +271,7 @@ def run(job, logs, directory="src"):
     recipe = yaml.safe_load(text)
     steps, matrix = recipe["jobs"][job["job"]]["steps"], job["matrix"]
     os.makedirs(logs)
-    ours = {"RECIPE", "TOKEN", "JOB", "HEAD", "COMMITS", "RESULT", "SOURCE_REPO", "RUN_URL"}
+    ours = {"RECIPE", "TOKEN", "JOB", "HEAD", "COMMITS", "RESULT", "SOURCE_REPO", "RUN_URL", "RUN"}
     env = {**{k: v for k, v in os.environ.items()
               if k not in ours and not k.startswith(("GITHUB_", "ACTIONS_", "INPUT_", "RUNNER_"))},
            "CI": "true", "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": directory}
@@ -312,7 +333,14 @@ def main(command):
     if command == "plan":
         plan(GitHub(env["SOURCE_REPO"], token), token, env["TARGET"].strip())
     elif command == "source":
-        source(token, env["SOURCE_REPO"], env["COMMITS"].split())
+        job = json.loads(env["JOB"])
+        won = not job["race"] or wins(GitHub(env["SOURCE_REPO"], token), env["HEAD"], job, env["RUN"])
+        with open(env["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"won={'yes' if won else 'no'}\n")
+        if won:
+            source(token, env["SOURCE_REPO"], env["COMMITS"].split())
+        else:
+            print("another machine was faster and runs this test")
     elif command == "run":
         if token:
             raise Problem("the project's code must not get the token")

@@ -26,6 +26,7 @@ concurrency:
 env:
   RECIPE: ${{ inputs.recipe }}
   SOURCE_REPO: yavuzscvk-source/TinkerEngine
+  RUN: ${{ github.run_id }}.${{ github.run_attempt }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
@@ -75,14 +76,16 @@ jobs:
             echo "PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
           fi
       - name: Get the source
+        id: source
         run: $PYTHON ci.py source
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
       # No token here: this step runs the project's code.
       - name: Run the project's CI steps
+        if: steps.source.outputs.won == 'yes'
         run: $PYTHON ci.py run
       - name: Report to the commit
-        if: always()
+        if: always() && steps.source.outputs.won != 'no'
         run: $PYTHON ci.py report
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}

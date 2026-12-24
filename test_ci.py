@@ -47,7 +47,7 @@ SKIPPED = PASSED + """; printf '\\nThe following tests did not run:\\n\\t  3 - V
 class FakeGitHub(http.server.ThreadingHTTPServer):
     def __init__(self, api):
         super().__init__(("127.0.0.1", 0), Handler)
-        self.api, self.statuses, self.fail = api, [], []
+        self.api, self.statuses, self.claims, self.fail = api, [], [], []
         self.url = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -72,8 +72,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(401, b"{}")
         path = self.path.removeprefix(f"/repos/{REPO}/")
         if path.startswith("statuses/"):
+            self.server.claims.insert(0, body)  # newest first, as GitHub does
             self.server.statuses.append((path.split("/")[1], body["context"], body["state"], body["description"]))
             return self.answer(201, b"{}")
+        if path.startswith("commits/"):
+            page = int(path.rpartition("=")[2])
+            return self.answer(200, json.dumps(self.server.claims[100 * (page - 1):100 * page]).encode())
         value = self.server.api(path)
         if value is None:
             return self.answer(404, b"{}")
@@ -160,7 +164,7 @@ class CiTest(unittest.TestCase):
         shas = {"HEAD": self.out["head"], "COMMITS": self.out["commits"]}
         job = json.dumps(json.loads(self.out["jobs"])[number])
         self.new_machine()
-        self.ci("source", TOKEN=TOKEN, **shas)
+        self.ci("source", TOKEN=TOKEN, JOB=job, **shas)
         said = self.ci("run", ok, JOB=job, **shas)
         self.ci("report", TOKEN=TOKEN, JOB=job, RESULT="success" if ok else "failure", **shas)
         return said
@@ -179,6 +183,30 @@ class CiTest(unittest.TestCase):
             (self.develop, "tinkerengine-ci: Linux (clang)", "pending", "Queued"),
             (self.develop, "tinkerengine-ci: Linux (clang)", "success", "3 tests passed")])
         self.assertIn("private-output clang top more", (self.dir / "logs/3.txt").read_text())
+
+    def test_the_first_machine_of_a_race_runs_it(self):
+        axis = "matrix: {compiler: [gcc, clang]}"
+        race = RECIPE.replace("Linux (${{ matrix.compiler }})", "Linux").replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.machine }}")
+        self.develop = self.commit(race.replace(axis, "matrix: {compiler: [gcc], machine: [macos-15, macos-26, xcode-27]}"))
+        self.plan()
+        self.assertEqual([s[1] for s in self.github.statuses], ["tinkerengine-ci: Linux"])
+        jobs = json.loads(self.out["jobs"])
+
+        def start(number, run):
+            self.new_machine()
+            (self.dir / "output").write_text("")
+            self.ci("source", TOKEN=TOKEN, JOB=json.dumps(jobs[number]), HEAD=self.out["head"], COMMITS=self.out["commits"], RUN=run)
+            self.assertEqual((self.dir / "src").exists(), "won=yes" in (self.dir / "output").read_text())
+            return (self.dir / "src").exists()
+
+        self.assertEqual([start(1, "5.1"), start(0, "5.1"), start(2, "5.1")], [True, False, False])
+        self.github.claims[:0] = [{"context": "other", "description": ""}] * 150  # on the next page
+        self.assertEqual([start(2, "5.1"), start(0, "5.2"), start(1, "5.2")], [False, True, False])
+
+    def test_same_name_twice_is_an_error(self):
+        same = RECIPE.replace("Linux (${{ matrix.compiler }})", "Linux")
+        self.develop = self.commit(same)  # on the same machine: not a race
+        self.assertIn("see the commit status", self.plan(ok=False))
 
     def test_measurements_go_to_the_status_only(self):
         self.develop = self.commit(test="echo '3: REPORT: walk 16ms'; " + PASSED)

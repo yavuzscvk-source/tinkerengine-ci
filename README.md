@@ -16,6 +16,10 @@ The result appears next to the commit in the private repository.
    `.github/workflows/ci.yml`, so there is no second list of tests to maintain.
 2. Each job gets a machine of its own, fetches the commit and runs the steps of
    that file. Something in it that `ci.py` does not understand is an error.
+   Jobs of one matrix with the same name are one test that waits for several
+   kinds of machines: the first machine runs it, the others stop at once. GitHub
+   ends the ones still waiting after 15 minutes and calls the whole run
+   cancelled; the commit status is what counts.
 3. The result is written as a commit status, with the reason of a failure.
 
 ## What stays private
