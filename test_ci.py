@@ -352,5 +352,26 @@ class CiTest(unittest.TestCase):
         self.assertEqual(self.github.statuses[-1][2:], ("error", "Cancelled or timed out"))
 
 
+class Pictures(unittest.TestCase):
+    def test_only_clean_screenshots_leave(self):
+        def chunk(kind, data=b"x"):
+            return len(data).to_bytes(4, "big") + kind + data + b"crc!"
+        head = b"\x89PNG\r\n\x1a\n"
+        with tempfile.TemporaryDirectory() as folder:
+            source, to = Path(folder) / "src", Path(folder) / "out"
+            made = source / "build" / "pictures"
+            made.mkdir(parents=True)
+            (made / "game.png").write_bytes(head + chunk(b"IHDR") + chunk(b"tEXt", b"secret") + chunk(b"IDAT") + chunk(b"IEND") + b"secret")
+            (made / "code.png").write_bytes(b"int main")
+            (made / "notes.txt").write_bytes(head)
+            (made / "Main.cpp.png").write_bytes(head)
+            (source / "real.png").write_bytes(head)
+            (made / "link.png").symlink_to(source / "real.png")
+            ci.pictures(str(source), str(to))
+            self.assertEqual([p.name for p in to.iterdir()], ["game.png"])
+            self.assertEqual((to / "game.png").read_bytes(), head + chunk(b"IHDR") + chunk(b"IDAT") + chunk(b"IEND"))
+            ci.pictures(str(Path(folder) / "nothing"), str(to))
+
+
 if __name__ == "__main__":
     unittest.main()

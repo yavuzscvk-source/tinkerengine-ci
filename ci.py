@@ -6,13 +6,15 @@ goes to files that are never uploaded, and this log shows only which step
 passed or failed. Details go to the commit status in the private repository.
 
 What is run is not written down here: the jobs and commands come from the
-project's own .github/workflows/ci.yml, or Tools/ci-mac.yml for the tests on
-a Mac. Anything in it that this program does
+project's own .github/workflows/ci.yml, or Tools/ci-mac.yml and
+Tools/ci-iphone.yml for the tests on a Mac. Anything in it that this program does
 not understand is an error, never skipped.
 
   ci.py plan     finds the commit and its jobs, marks them as pending
   ci.py source   fetches the commit, a pull request merged with its base branch
   ci.py run      runs the steps of one job (gets no token)
+  ci.py pictures copies screenshots of the running game, the only thing that is
+                 made public; the game itself is public, too
   ci.py report   writes the result of the job to the commit
 """
 import base64
@@ -29,7 +31,7 @@ import urllib.request
 
 import yaml
 
-RECIPES = {"ci": ".github/workflows/ci.yml", "mac": "Tools/ci-mac.yml"}
+RECIPES = {"ci": ".github/workflows/ci.yml", "mac": "Tools/ci-mac.yml", "iphone": "Tools/ci-iphone.yml"}
 RECIPE = RECIPES[os.environ.get("RECIPE") or "ci"]
 MACHINES = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest",
             "macos-15", "macos-15-intel", "macos-26", "macos-26-intel", "xcode-27"}  # free for public repositories
@@ -324,6 +326,33 @@ def run(job, logs, directory="src"):
     return "; ".join([f"{passed} tests passed", *reports])
 
 
+# --- pictures ---------------------------------------------------------------
+
+def pictures(directory="src", to="pictures"):
+    """Screenshots only: a few PNG files of a moderate size, without the text
+    that such files can hold. Everything else stays here."""
+    folder, kept = os.path.join(directory, "build", "pictures"), 0
+    os.makedirs(to, exist_ok=True)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        path = os.path.join(folder, name)
+        if kept == 6 or not re.fullmatch(r"[a-z0-9-]{1,30}\.png", name) or os.path.islink(path) or os.path.getsize(path) > 8_000_000:
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        clean, at = data[:8], 8
+        if clean != b"\x89PNG\r\n\x1a\n":
+            continue
+        while at + 12 <= len(data):
+            end = at + 12 + int.from_bytes(data[at:at + 4], "big")
+            if data[at + 4:at + 8] in (b"IHDR", b"PLTE", b"IDAT", b"IEND"):
+                clean += data[at:end]
+            at = end
+        with open(os.path.join(to, name), "wb") as f:
+            f.write(clean)
+        kept += 1
+    print(f"{kept} pictures")
+
+
 # --- Command line -----------------------------------------------------------
 
 def main(command):
@@ -355,6 +384,8 @@ def main(command):
             with open(result, "w") as f:
                 f.write(text)
         print(text.split(";")[0])  # measurements stay private
+    elif command == "pictures":
+        pictures()
     elif command == "report":
         state = {"success": "success", "failure": "failure"}.get(env["RESULT"], "error")
         text = "Cancelled or timed out" if state == "error" else "Failed before the first step"
@@ -370,7 +401,7 @@ def main(command):
         github.status(env["HEAD"], name, state, text)
         print("reported")
     else:
-        raise Problem("usage", "usage: ci.py plan|source|run|report")
+        raise Problem("usage", "usage: ci.py plan|source|run|pictures|report")
 
 
 if __name__ == "__main__":

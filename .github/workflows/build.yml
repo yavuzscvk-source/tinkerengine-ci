@@ -1,5 +1,5 @@
 name: Build
-run-name: Build ${{ inputs.target }}${{ inputs.recipe == 'mac' && ' (Mac)' || '' }}
+run-name: Build ${{ inputs.target }}${{ inputs.recipe == 'mac' && ' (Mac)' || inputs.recipe == 'iphone' && ' (iPhone)' || '' }}
 
 # Started by hand only, by people who can write to this repository. Never add
 # pull_request here: this repository is public.
@@ -13,7 +13,7 @@ on:
       recipe:
         description: Which tests
         type: choice
-        options: [ci, mac]
+        options: [ci, mac, iphone]
         default: ci
 
 permissions:
@@ -84,6 +84,17 @@ jobs:
       - name: Run the project's CI steps
         if: steps.source.outputs.won == 'yes'
         run: $PYTHON ci.py run
+      - name: Screenshots
+        id: pictures
+        if: always() && inputs.recipe == 'iphone' && steps.source.outputs.won == 'yes'
+        run: $PYTHON ci.py pictures
+      - name: Upload the screenshots
+        if: always() && steps.pictures.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: pictures/*.png
+          retention-days: 3
       - name: Report to the commit
         if: always() && steps.source.outputs.won != 'no'
         run: $PYTHON ci.py report

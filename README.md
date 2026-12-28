@@ -26,7 +26,9 @@ The result appears next to the commit in the private repository.
 
 - The output of every step goes to a file on the machine, which GitHub deletes
   after the job. The public log shows step names, results and times.
-- Nothing is uploaded: no logs, no screenshots, no cache.
+- No logs and no cache are uploaded. The recipe `iphone` (`Tools/ci-iphone.yml`,
+  the game in the iPhone simulator) uploads screenshots of the running game for
+  three days, and nothing else: the game is public, its code is not.
 - The token is a secret of this repository. It can read the project and write
   commit statuses, nothing else. The step that runs the project's code does not
   get it. That is no wall against hostile code on the same machine, so only
