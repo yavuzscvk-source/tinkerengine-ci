@@ -49,7 +49,7 @@ jobs:
   upload:
     needs: keys
     if: ${{ !inputs.only_keys }}
-    runs-on: macos-26
+    runs-on: macos-26-intel # the arm64 machines are often all taken; it builds for arm64 as well
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
