@@ -48,3 +48,9 @@ read-only workflow permissions.
     python3 -m unittest test_ci
 
 Needs Python 3.11 or newer with PyYAML, and git.
+
+## TestFlight
+
+*Actions, TestFlight, Run workflow* builds the game from `develop` for iPhones
+and sends it to Apple. The Apple key is a secret of this repository; only the
+step that uploads gets it, and that step runs nothing of the project.

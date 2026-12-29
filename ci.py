@@ -12,6 +12,7 @@ not understand is an error, never skipped.
 
   ci.py plan     finds the commit and its jobs, marks them as pending
   ci.py source   fetches the commit, a pull request merged with its base branch
+  ci.py develop  fetches develop, for an upload to Apple (testflight.yml)
   ci.py run      runs the steps of one job (gets no token)
   ci.py pictures copies screenshots of the running game, the only thing that is
                  made public; the game itself is public, too
@@ -370,6 +371,9 @@ def main(command):
             source(token, env["SOURCE_REPO"], env["COMMITS"].split())
         else:
             print("another machine was faster and runs this test")
+    elif command == "develop":
+        repo = env["SOURCE_REPO"]
+        source(token, repo, find_commits(GitHub(repo, token), "develop"))
     elif command == "run":
         if token:
             raise Problem("the project's code must not get the token")
@@ -401,7 +405,7 @@ def main(command):
         github.status(env["HEAD"], name, state, text)
         print("reported")
     else:
-        raise Problem("usage", "usage: ci.py plan|source|run|pictures|report")
+        raise Problem("usage", "usage: ci.py plan|source|develop|run|pictures|report")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,91 @@
+name: TestFlight
+run-name: TestFlight ${{ github.run_number }}
+
+# Builds the game from develop for iPhones and sends it to Apple. Started by hand
+# only, by people who can write to this repository. Secrets that it needs:
+#   SOURCE_TOKEN                          reads the project (as in build.yml)
+#   APPSTORE_KEY_ID, APPSTORE_ISSUER_ID, APPSTORE_P8   an App Store Connect API key (Admin)
+#   APPLE_TEAM_ID                         10 characters
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: testflight
+
+env:
+  SOURCE_REPO: yavuzscvk-source/TinkerEngine
+
+jobs:
+  keys: # in seconds, before a Mac works for half an hour
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Are all secrets there?
+        run: |
+          ok=yes
+          [[ "$KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "APPSTORE_KEY_ID: missing, or not 10 letters and digits"; ok=no; }
+          [[ "$ISSUER_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "APPSTORE_ISSUER_ID: missing, or not like 12345678-1234-..."; ok=no; }
+          [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "APPLE_TEAM_ID: missing, or not 10 letters and digits"; ok=no; }
+          printf '%s\n' "$P8" | openssl pkey -noout 2>/dev/null || { echo "APPSTORE_P8: missing, or not the whole text of the .p8 file"; ok=no; }
+          [ "$ok" = yes ] && echo "all there"
+        env:
+          KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          P8: ${{ secrets.APPSTORE_P8 }}
+
+  upload:
+    needs: keys
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Python with PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet pyyaml==6.0.3
+      - name: Get the source
+        run: '"$RUNNER_TEMP/python/bin/python3" ci.py develop'
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+      # No secret here: this step runs the project's code. What it prints stays private.
+      - name: Build
+        working-directory: src
+        run: |
+          (
+            set -e
+            command -v ninja || brew install --quiet ninja
+            cmake --preset linux-release
+            cmake --build --preset linux-release --target shaderc bin2c
+            cmake --preset iphone -DTINKER_APP_BUILD=${{ github.run_number }}
+            cmake --build --preset iphone --target World3D
+            python3 Tools/iphone_app.py archive build/iphone/Examples/World3D/World3D.app "$RUNNER_TEMP/Game.xcarchive"
+          ) > "$RUNNER_TEMP/build.txt" 2>&1 || { echo "the build failed; see the iphone recipe for details"; exit 1; }
+      # Apple signs with a certificate of its own for the key, so none is kept here.
+      - name: Sign and upload
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$P8" > "$RUNNER_TEMP/keys/key.p8"
+          plutil -create xml1 "$RUNNER_TEMP/export.plist"
+          plutil -insert method -string app-store-connect "$RUNNER_TEMP/export.plist"
+          plutil -insert destination -string upload "$RUNNER_TEMP/export.plist"
+          plutil -insert signingStyle -string automatic "$RUNNER_TEMP/export.plist"
+          plutil -insert teamID -string "$TEAM_ID" "$RUNNER_TEMP/export.plist"
+          plutil -insert manageAppVersionAndBuildNumber -bool false "$RUNNER_TEMP/export.plist"
+          code=0
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Game.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/key.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" > "$RUNNER_TEMP/upload.txt" 2>&1 || code=$?
+          grep -E "error:|warning:|SUCCEEDED|FAILED|Uploaded" "$RUNNER_TEMP/upload.txt" | cut -c1-400 | sort -u | head -30
+          exit $code
+        env:
+          KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          P8: ${{ secrets.APPSTORE_P8 }}
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
