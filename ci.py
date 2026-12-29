@@ -378,6 +378,19 @@ def main(command):
             raise Problem("bad branch", "give develop, main, feature/... or fix/...")
         found = GitHub(repo, token).call(f"branches/{urllib.parse.quote(branch, safe='')}")
         source(token, repo, [found["commit"]["sha"]])
+    elif command == "why":
+        # The public log only says that it failed; the commit, which is private, says why.
+        lines = []
+        for name in ("libraries.txt", "build.txt"):
+            path = os.path.join(env["RUNNER_TEMP"], name)
+            if os.path.exists(path):
+                with open(path, errors="replace") as f:
+                    lines += [line for line in f if re.search(r"\berror\b", line, re.I)]
+        head = subprocess.run(["git", "-C", "src", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        whole = one_line(" | ".join(re.sub(r"\S*/src/", "", line) for line in lines[:4]) or "no line with an error", 4 * 139)
+        for part in range(0, (len(whole) - 1) // 139 + 1):
+            GitHub(env["SOURCE_REPO"], token).status(head, f"{STATUS_PREFIX}TestFlight {part + 1}", "failure", whole[139 * part:139 * (part + 1)])
+        print("reported")
     elif command == "run":
         if token:
             raise Problem("the project's code must not get the token")
@@ -409,7 +422,7 @@ def main(command):
         github.status(env["HEAD"], name, state, text)
         print("reported")
     else:
-        raise Problem("usage", "usage: ci.py plan|source|develop|run|pictures|report")
+        raise Problem("usage", "usage: ci.py plan|source|develop|why|run|pictures|report")
 
 
 if __name__ == "__main__":

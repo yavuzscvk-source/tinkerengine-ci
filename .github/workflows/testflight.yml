@@ -135,6 +135,11 @@ jobs:
             cmake --build --preset iphone --target Studio
             python3 Tools/iphone_app.py archive build/iphone/Examples/Studio/Studio.app "$RUNNER_TEMP/Game.xcarchive"
           ) > "$RUNNER_TEMP/build.txt" 2>&1 || { echo "the build failed"; exit 1; }
+      - name: Say why on the commit
+        if: failure() && steps.race.outputs.won == 'yes'
+        run: '"$RUNNER_TEMP/python/bin/python3" ci.py why'
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
       # Apple signs with a certificate of its own for the key, so none is kept here.
       - name: Sign and upload
         if: steps.race.outputs.won == 'yes'
