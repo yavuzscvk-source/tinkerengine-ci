@@ -1,12 +1,22 @@
 name: TestFlight
 run-name: TestFlight ${{ github.run_number }}
 
-# Builds the game from develop for iPhones and sends it to Apple. Started by hand
+# Builds the engine's app (Examples/Studio) for iPhones and sends it to Apple. Started by hand
 # only, by people who can write to this repository. Secrets that it needs:
 #   SOURCE_TOKEN                          reads the project (as in build.yml)
 #   APPSTORE_KEY_ID, APPSTORE_ISSUER_ID, APPSTORE_P8   an App Store Connect API key (Admin)
 #   APPLE_TEAM_ID                         10 characters
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch of the project
+        required: true
+        default: develop
+      only_keys:
+        description: Only look whether the secrets are there
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +38,8 @@ jobs:
           [[ "$ISSUER_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "APPSTORE_ISSUER_ID: missing, or not like 12345678-1234-..."; ok=no; }
           [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "APPLE_TEAM_ID: missing, or not 10 letters and digits"; ok=no; }
           printf '%s\n' "$P8" | openssl pkey -noout 2>/dev/null || { echo "APPSTORE_P8: missing, or not the whole text of the .p8 file"; ok=no; }
-          [ "$ok" = yes ] && echo "all there"
+          [ "$ok" = yes ] || exit 1
+          echo "all there"
         env:
           KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
           ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
@@ -37,6 +48,7 @@ jobs:
 
   upload:
     needs: keys
+    if: ${{ !inputs.only_keys }}
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -51,6 +63,7 @@ jobs:
         run: '"$RUNNER_TEMP/python/bin/python3" ci.py develop'
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
       # No secret here: this step runs the project's code. What it prints stays private.
       - name: Build
         working-directory: src
@@ -61,9 +74,9 @@ jobs:
             cmake --preset linux-release
             cmake --build --preset linux-release --target shaderc bin2c
             cmake --preset iphone -DTINKER_APP_BUILD=${{ github.run_number }}
-            cmake --build --preset iphone --target World3D
-            python3 Tools/iphone_app.py archive build/iphone/Examples/World3D/World3D.app "$RUNNER_TEMP/Game.xcarchive"
-          ) > "$RUNNER_TEMP/build.txt" 2>&1 || { echo "the build failed; see the iphone recipe for details"; exit 1; }
+            cmake --build --preset iphone --target Studio
+            python3 Tools/iphone_app.py archive build/iphone/Examples/Studio/Studio.app "$RUNNER_TEMP/Game.xcarchive"
+          ) > "$RUNNER_TEMP/build.txt" 2>&1 || { echo "the build failed"; exit 1; }
       # Apple signs with a certificate of its own for the key, so none is kept here.
       - name: Sign and upload
         run: |
