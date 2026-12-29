@@ -20,8 +20,7 @@ on:
 
 permissions:
   contents: read
-
-concurrency: testflight
+  actions: read # to see whether the other machine was faster
 
 env:
   SOURCE_REPO: yavuzscvk-source/TinkerEngine
@@ -46,26 +45,66 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           P8: ${{ secrets.APPSTORE_P8 }}
 
+  # Two kinds of machines wait in line; the first that is free does the work and
+  # the other one stops at once.
   upload:
     needs: keys
     if: ${{ !inputs.only_keys }}
-    runs-on: macos-26-intel # the arm64 machines are often all taken; it builds for arm64 as well
+    name: upload (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
+    strategy: {fail-fast: false, matrix: {machine: [macos-26, macos-26-intel]}}
     timeout-minutes: 90
     steps:
+      - name: Is this machine the first?
+        id: race
+        run: |
+          curl -sf -H "Authorization: Bearer $TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            python3 -c '
+          import json, os, sys
+          jobs = [j for j in json.load(sys.stdin)["jobs"] if j["name"].startswith("upload (") and j["status"] in ("in_progress", "completed")]
+          first = min(jobs, key=lambda j: (j["started_at"], j["id"]))["name"] if jobs else os.environ["ME"]
+          print("the work is done by", first)
+          open(os.environ["GITHUB_OUTPUT"], "a").write("won=" + ("yes" if first == os.environ["ME"] else "no") + "\n")'
+        env:
+          TOKEN: ${{ github.token }}
+          ME: upload (${{ matrix.machine }})
       - uses: actions/checkout@v5
+        if: steps.race.outputs.won == 'yes'
         with:
           persist-credentials: false
       - name: Python with PyYAML
+        if: steps.race.outputs.won == 'yes'
         run: |
           python3 -m venv "$RUNNER_TEMP/python"
           "$RUNNER_TEMP/python/bin/pip" install --quiet pyyaml==6.0.3
       - name: Get the source
+        if: steps.race.outputs.won == 'yes'
         run: '"$RUNNER_TEMP/python/bin/python3" ci.py develop'
         env:
           TOKEN: ${{ secrets.SOURCE_TOKEN }}
           BRANCH: ${{ inputs.branch }}
-      # No secret here: this step runs the project's code. What it prints stays private.
-      - name: Build
+      # Libraries and tools stay from one run to the next. This repository is public,
+      # so only open source goes in there: it is saved before any code of the project
+      # is compiled, and without the files that name it.
+      - name: Which libraries?
+        if: steps.race.outputs.won == 'yes'
+        id: key
+        run: echo "key=libraries-1-$RUNNER_ARCH-$(cat src/cmake/Dependencies.cmake src/CMakePresets.json <(xcodebuild -version) | shasum -a 256 | cut -c1-32)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: steps.race.outputs.won == 'yes'
+        id: libraries
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            src/build/linux-release/_deps
+            src/build/linux-release/.ninja_log
+            src/build/linux-release/.ninja_deps
+            src/build/iphone/_deps
+            src/build/iphone/.ninja_log
+            src/build/iphone/.ninja_deps
+      # No secret here: these steps run the project's code. What they print stays private.
+      - name: Libraries
+        if: steps.race.outputs.won == 'yes'
         working-directory: src
         run: |
           (
@@ -74,11 +113,31 @@ jobs:
             cmake --preset linux-release
             cmake --build --preset linux-release --target shaderc bin2c
             cmake --preset iphone -DTINKER_APP_BUILD=${{ github.run_number }}
+            cmake --build --preset iphone --target SDL3-static bgfx bimg bx
+          ) > "$RUNNER_TEMP/libraries.txt" 2>&1 || { echo "the libraries failed"; exit 1; }
+      - uses: actions/cache/save@v4
+        if: steps.race.outputs.won == 'yes' && steps.libraries.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            src/build/linux-release/_deps
+            src/build/linux-release/.ninja_log
+            src/build/linux-release/.ninja_deps
+            src/build/iphone/_deps
+            src/build/iphone/.ninja_log
+            src/build/iphone/.ninja_deps
+      - name: Build
+        if: steps.race.outputs.won == 'yes'
+        working-directory: src
+        run: |
+          (
+            set -e
             cmake --build --preset iphone --target Studio
             python3 Tools/iphone_app.py archive build/iphone/Examples/Studio/Studio.app "$RUNNER_TEMP/Game.xcarchive"
           ) > "$RUNNER_TEMP/build.txt" 2>&1 || { echo "the build failed"; exit 1; }
       # Apple signs with a certificate of its own for the key, so none is kept here.
       - name: Sign and upload
+        if: steps.race.outputs.won == 'yes'
         run: |
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$P8" > "$RUNNER_TEMP/keys/key.p8"
